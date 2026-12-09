@@ -32,6 +32,7 @@ from typing import Any
 import numpy as np
 import yaml
 
+from .map_recovery import MapResult, invert_map
 from .ofc_data import OFCData
 from .range_bounded_recovery import (
     RBR_DEFAULT_KAPPA,
@@ -243,6 +244,7 @@ class DoubleZernikeStateEstimator:
         U, Sigma, Vh = np.linalg.svd(matrix, full_matrices=False)
         self.Sigma = Sigma
         self.V = Vh.T
+        self._U_full = U
 
         n_modes = U.shape[1]
         if isinstance(n_keep, (int, np.integer)):
@@ -435,6 +437,74 @@ class DoubleZernikeStateEstimator:
         if single:
             dof_out = dof_out[0]
         return (dof_out, info_out) if return_info else dof_out
+
+    def sensitivity(self) -> np.ndarray:
+        """Full sensitivity per unit physical DOF, every mode, no truncation.
+
+        Returns
+        -------
+        `np.ndarray`
+            ``(n_kj, n_dof)``, um of wavefront per um or deg of DOF.
+        """
+        normalized = self._U_full @ (self.Sigma[:, None] * self.V.T)
+        return normalized / self.normalization_weights[None, :]
+
+    def dof_map(
+        self,
+        wavefront: np.ndarray,
+        noise_covariance: np.ndarray,
+        prior_sigma: np.ndarray,
+        noise_scale: float | np.ndarray = 1.0,
+    ) -> MapResult:
+        """Physical DOF by maximum a posteriori (MAP) recovery.
+
+        Minimizes ``(w - S d)^T (s^2 N)^-1 (w - S d) + d^T P^-1 d`` per visit
+        with the full sensitivity `sensitivity`; `n_keep` plays no part. The
+        prior is zero-mean, ``P = diag(prior_sigma^2)``. See
+        `lsst.ts.ofc.map_recovery` for the solve.
+
+        Parameters
+        ----------
+        wavefront : `np.ndarray`
+            DZ coefficients, ``(n_visits, n_kj)`` or ``(n_kj,)``, in `kj_grid`
+            order, um of wavefront. Non-finite entries are left out.
+        noise_covariance : `np.ndarray`
+            ``N``, ``(n_kj, n_kj)`` in `kj_grid` order, um**2 of wavefront,
+            positive definite; measurement noise plus turbulence jitter.
+        prior_sigma : `np.ndarray`
+            Prior width per used DOF, ``(n_dof,)``, physical DOF units.
+        noise_scale : `float` or `np.ndarray`, optional
+            ``s^2`` multiplying ``N``, one value or one per visit.
+
+        Returns
+        -------
+        result : `MapResult`
+            States, posterior covariances, resolution matrices and Wiener
+            gains; `vmode_map` converts them to v-mode amplitudes.
+        """
+        return invert_map(wavefront, self.sensitivity(), noise_covariance, prior_sigma, noise_scale)
+
+    def vmode_map(self, result: MapResult) -> tuple:
+        """v-mode amplitudes and their covariance from a `dof_map` result.
+
+        The v-modes are this estimator's, every mode: ``c = V^T (dof / w_n)``
+        with ``w_n`` the normalization weights.
+
+        Parameters
+        ----------
+        result : `MapResult`
+
+        Returns
+        -------
+        amplitudes : `np.ndarray`
+            ``(n_visits, n_dof)``, dimensionless (normalized DOF).
+        cov : `np.ndarray`
+            ``(n_visits, n_dof, n_dof)``, dimensionless.
+        """
+        t = self.V.T / self.normalization_weights[None, :]
+        amplitudes = result.dof @ t.T
+        cov = np.einsum("ab,nbc,dc->nad", t, result.cov, t)
+        return amplitudes, cov
 
     def wavefront_from_dof(self, dof: np.ndarray) -> np.ndarray:
         """DZ wavefront a recovered state reproduces.

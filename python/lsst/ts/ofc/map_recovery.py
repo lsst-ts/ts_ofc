@@ -35,12 +35,13 @@ mode's amplitude is the unconstrained one times the Wiener gain
 minimum and cannot pile values up the way a barrier does.
 """
 
-__all__ = ["MapResult", "invert_map"]
+__all__ = ["MapResult", "invert_map", "noise_scale_from_differences"]
 
 from dataclasses import dataclass
 
 import numpy as np
 from scipy.linalg import cho_factor, solve_triangular
+from scipy.stats import chi2
 
 
 @dataclass
@@ -84,7 +85,7 @@ class MapResult:
         return self.gain.sum(axis=1)
 
     def residual_dof(self) -> np.ndarray:
-        """Expected ``chi2 / noise_scale``, ``n_terms - sum(gain)``.
+        """Return the expected ``chi2 / noise_scale``, ``n_terms - sum(gain)``.
 
         Exact when the states follow the prior and the noise follows
         ``noise_scale * N``; the divisor for rescaling ``N`` from residuals.
@@ -182,3 +183,34 @@ def invert_map(
         chi2[i] = r @ r
         n_used[i] = len(rows)
     return MapResult(dof, cov, res, gain, chi2, n_used, s2)
+
+
+def noise_scale_from_differences(wavefront: np.ndarray, noise_covariance: np.ndarray) -> float:
+    """Noise scale ``s^2`` from the differences of consecutive visits.
+
+    The median of ``|L^-1 (w_i+1 - w_i)|^2 / 2`` over consecutive pairs,
+    over the median of chi2 with ``n_terms`` degrees of freedom; ``L`` is the
+    Cholesky factor of ``N``. Differencing removes anything constant over the
+    sequence, so a static intrinsic or slow optical drift does not enter, and
+    the median keeps outliers out.
+
+    Parameters
+    ----------
+    wavefront : `np.ndarray`
+        ``(n_visits, n_terms)`` in time order, um of wavefront; rows with a
+        non-finite entry are dropped.
+    noise_covariance : `np.ndarray`
+        ``N``, ``(n_terms, n_terms)``, um**2 of wavefront.
+
+    Returns
+    -------
+    s2 : `float`
+        Dimensionless; `numpy.nan` with fewer than two finite visits.
+    """
+    w = np.asarray(wavefront, dtype=float)
+    w = w[np.all(np.isfinite(w), axis=1)]
+    if len(w) < 2:
+        return float("nan")
+    chol = np.tril(cho_factor(np.asarray(noise_covariance, dtype=float), lower=True)[0])
+    d = solve_triangular(chol, (w[1:] - w[:-1]).T, lower=True)
+    return float(np.median((d**2).sum(axis=0) / 2.0) / chi2.median(w.shape[1]))

@@ -23,7 +23,7 @@ import unittest
 
 import numpy as np
 
-from lsst.ts.ofc import DoubleZernikeStateEstimator, OFCData, invert_map
+from lsst.ts.ofc import DoubleZernikeStateEstimator, OFCData, invert_map, noise_scale_from_differences
 
 I_ZS = [j for j in range(4, 27) if j not in (20, 21)]
 
@@ -102,6 +102,17 @@ class TestInvertMap(unittest.TestCase):
             invert_map(np.zeros(30), forward, noise, -prior)
         with self.assertRaises(ValueError):
             invert_map(np.zeros(30), forward, noise, prior, noise_scale=0.0)
+
+
+class TestNoiseScale(unittest.TestCase):
+    """noise_scale_from_differences recovers s^2 despite an offset."""
+
+    def test_recovers_scale(self) -> None:
+        rng = np.random.default_rng(5)
+        _, noise, _ = _problem(rng)
+        w = rng.multivariate_normal(np.zeros(30), 2.5 * noise, size=3000) + 7.0
+        self.assertAlmostEqual(noise_scale_from_differences(w, noise), 2.5, delta=0.1)
+        self.assertTrue(np.isnan(noise_scale_from_differences(w[:1], noise)))
 
 
 class TestDzEstimatorMap(unittest.TestCase):

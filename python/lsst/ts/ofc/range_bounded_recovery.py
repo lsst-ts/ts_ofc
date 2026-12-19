@@ -277,9 +277,11 @@ def invert_range_penalty(
     IRLS linearizes the penalty as a quadratic ``sum_j q_j d_j**2`` whose
     weight is recomputed from the previous iterate::
 
-        q_j = (kappa * r_j) ** (-2 p) * |d_j| ** (2 p - 2)
+        q_j = p * (kappa * r_j) ** (-2 p) * |d_j| ** (2 p - 2)
 
-    so each iteration is one symmetric solve. Two details are load-bearing and
+    so each iteration is one symmetric solve. The factor ``p`` makes the
+    quadratic's gradient ``2 q_j d_j`` equal the barrier's, so the iteration's
+    fixed point is the minimum. Two details are load-bearing and
     were established by measurement rather than by derivation:
 
     The solve is done in the retained mode coefficients ``b`` with ``x = V_r
@@ -309,21 +311,18 @@ def invert_range_penalty(
     a truncated scheme exactly.
 
     Two properties of the full-DOF form are worth knowing. It has no truncated
-    solution to start from, so it starts cold at ``d = 0``. And because the
-    barrier is very flat below the knee, its objective has a broad shallow
-    basin: different starts reach DOF differing by a few tenths of ``r_j``
-    while the wavefront ``S d`` they produce agrees to well under a percent.
-    The recovered wavefront is therefore reliable and the recovered DOF are not
-    a unique optical state -- fine for subtracting a wavefront, not for
-    quoting an amplitude.
+    solution to start from, so it starts cold at ``d = 0``. And although the
+    objective is strictly convex, so its minimum is unique, the barrier is very
+    flat below the knee: along weakly constrained directions the barrier, not
+    the data, sets the DOF; at the default knee and power a pure-noise FAM
+    wavefront puts them near ``+-0.5 r_j``. The recovered wavefront is
+    therefore reliable and the recovered DOF are not an optical state -- fine
+    for subtracting a wavefront, not for quoting an amplitude.
 
     Each step is backtracked until the objective decreases. For ``power >= 2``
-    the objective is convex in ``b``, but the reweighting is only a local model
-    and a full step can overshoot: at ``power = 3`` a fixed half-step enters a
-    limit cycle that never converges, stalling at a relative change of 1.6e-02
-    and returning a largest ``|d_j| / r_j`` of 0.585 against the converged
-    0.537. Backtracking makes the iteration monotone and convergent for every
-    ``power`` tested, and removes the step size as a tuning knob.
+    the reweighting is only a local model of the barrier and a full step can
+    overshoot; backtracking makes the iteration monotone and removes the step
+    size as a tuning knob.
     """
     wavefront = np.nan_to_num(np.asarray(wavefront, dtype=float))
     range_vector = np.asarray(ranges, dtype=float)
@@ -382,7 +381,7 @@ def invert_range_penalty(
         used_iterations = iteration + 1
         magnitude = np.maximum(np.abs(dof), eps)
         # Penalty curvature in DOF units.
-        curvature = lam * scale ** (-2 * exponent) * magnitude ** (2 * exponent - 2)
+        curvature = exponent * lam * scale ** (-2 * exponent) * magnitude ** (2 * exponent - 2)
         if full_dof:
             dof_full_step = np.linalg.solve(gram + np.diag(curvature), normal_rhs)
         else:

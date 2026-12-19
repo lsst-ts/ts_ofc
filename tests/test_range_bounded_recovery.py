@@ -314,6 +314,39 @@ class TestRangeBoundedRecovery(unittest.TestCase):
         self.assertLess(info["max_ratio"], RBR_DEFAULT_KAPPA)
         self.assertTrue(info["converged"])
 
+    def barrier_gradient(self, dof: np.ndarray) -> np.ndarray:
+        """Gradient of the default barrier sum (|d_j| / (kappa r_j))^(2p)."""
+        scale = RBR_DEFAULT_KAPPA * self.ranges
+        p = RBR_DEFAULT_POWER
+        return 2 * p * np.sign(dof) * np.abs(dof) ** (2 * p - 1) / scale ** (2 * p)
+
+    def test_full_dof_returns_the_minimum(self) -> None:
+        """The full-DOF objective's gradient vanishes at the returned DOF."""
+        forward = self.estimator.forward_operator()
+        dof = invert_range_penalty(
+            self.wavefront,
+            self.estimator.U_eff,
+            self.sigma,
+            None,
+            self.weights,
+            self.ranges,
+            forward_operator=forward,
+        )
+        gradient = -2 * forward.T @ (self.wavefront - forward @ dof) + self.barrier_gradient(dof)
+        at_zero = -2 * forward.T @ self.wavefront
+        self.assertLess(np.linalg.norm(gradient), 1e-6 * np.linalg.norm(at_zero))
+
+    def test_retained_returns_the_minimum(self) -> None:
+        """The retained-mode gradient vanishes at the returned DOF."""
+        dof = self.solve_rbr()
+        weighted_v = self.weights[:, None] * self.v_retained
+        coefficients = np.linalg.lstsq(weighted_v, dof, rcond=None)[0]
+        misfit = self.wavefront - self.estimator.U_eff @ (self.sigma * coefficients)
+        data = -2 * self.sigma * (self.estimator.U_eff.T @ misfit)
+        gradient = data + weighted_v.T @ self.barrier_gradient(dof)
+        at_zero = -2 * self.sigma * (self.estimator.U_eff.T @ self.wavefront)
+        self.assertLess(np.linalg.norm(gradient), 1e-6 * np.linalg.norm(at_zero))
+
     def test_full_dof_needs_no_retained_basis(self) -> None:
         """`v_retained` may be None when a forward operator is given."""
         full = invert_range_penalty(
